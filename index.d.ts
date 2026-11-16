@@ -1,13 +1,23 @@
-// Type definitions for sintesis-pasarela-universal v2.0.0
+// Type definitions for sintesis-pasarela-universal v2.0.4
 // Project: https://github.com/sintesis/embedded-lib
 // Definitions by: Sintesis Team
 
 declare namespace SintesisPasarela {
+  type Environment =
+    | "web"
+    | "react-native"
+    | "worker"
+    | "node"
+    | "deno"
+    | "unknown";
+
+  type Mode = "auto" | "webview" | "iframe" | "api-only";
+
   interface CustomerInfo {
-    email?: string;
-    firstName?: string;
-    lastName?: string;
-    identityNumber?: string;
+    email?: string | null;
+    firstName?: string | null;
+    lastName?: string | null;
+    identityNumber?: string | null;
   }
 
   interface Config {
@@ -16,87 +26,131 @@ declare namespace SintesisPasarela {
     autoInit?: boolean;
     debug?: boolean;
     timeout?: number;
-    mode?: "auto" | "webview" | "iframe" | "api-only";
+    mode?: Mode;
     customerInfo?: CustomerInfo;
     onSuccess?: (data: SuccessData) => void;
     onError?: (error: ErrorData) => void;
-    onLoad?: () => void;
-    onTokenExpired?: () => void;
+    onLoad?: (data: RenderResult) => void;
+    onTokenExpired?: (data: TokenExpiredData) => void;
   }
 
-  interface SuccessData {
+  interface InitResult {
+    success: true;
     accessToken: string;
     embedUrl: string;
-    environment: string;
+    environment: Environment;
     timestamp: string;
   }
 
+  type SuccessData = InitResult;
+
   interface ErrorData {
+    context: string;
     message: string;
-    code?: string;
+    error: Error;
+    environment: Environment;
     timestamp: string;
-    environment: string;
+    status: Status;
+  }
+
+  interface TokenExpiredData {
+    refreshed: boolean;
+    newToken: string | null;
+  }
+
+  interface Status {
+    isInitialized: boolean;
+    isLoading: boolean;
+    hasAccessToken: boolean;
+    hasEmbedUrl: boolean;
+    environment: Environment;
+    mode: Mode;
+    retryCount: number;
+    version: string;
+    timestamp: string;
   }
 
   interface RenderOptions {
     width?: string;
     height?: string;
-    mode?: "auto" | "webview" | "iframe" | "api-only";
+    style?: string;
+    className?: string;
+    mode?: Mode;
   }
 
-  interface InitResult {
-    success: boolean;
-    accessToken?: string;
-    embedUrl?: string;
-    environment?: string;
-    timestamp?: string;
+  interface IframeRenderResult {
+    type: "iframe";
+    element: HTMLIFrameElement;
+    url: string;
   }
 
-  interface PaymentData {
-    amount: number;
-    currency: string;
-    description?: string;
-    reference?: string;
-    customer?: {
-      name?: string;
-      email?: string;
-      phone?: string;
-    };
+  interface WebViewRenderResult {
+    type: "webview";
+    url: string;
+    config: { width: string; height: string; style: string };
+    environment: Environment;
   }
 
-  class SintesisPasarelaCore {
-    constructor(config: Config);
+  interface ApiRenderResult {
+    type: "api";
+    accessToken: string;
+    embedUrl: string;
+    config: RenderOptions;
+    environment: Environment;
+    timestamp: string;
+  }
 
+  type RenderResult = IframeRenderResult | WebViewRenderResult | ApiRenderResult;
+
+  interface PlatformInfo {
+    [key: string]: string | undefined;
+  }
+
+  interface SintesisPasarelaCore {
+    readonly environment: Environment;
+
+    /** Autentica y genera el enlace embebido. Llamadas concurrentes comparten la misma promesa. */
     init(): Promise<InitResult>;
+    /**
+     * Renderiza la pasarela. `container` puede ser un elemento, un ID ("mi-div")
+     * o un selector CSS ("#mi-div"). En modo iframe solo funciona en entorno web.
+     */
     render(
-      container: HTMLElement | string,
+      container?: HTMLElement | string | null,
       options?: RenderOptions
-    ): Promise<void>;
-    processPayment(paymentData: PaymentData): Promise<any>;
-    setCustomerInfo(customerInfo: CustomerInfo): Promise<void>;
+    ): Promise<RenderResult>;
+    refresh(): Promise<InitResult>;
+    setCustomerInfo(customerInfo?: CustomerInfo): Promise<void>;
     getCustomerInfo(): CustomerInfo | null;
     destroy(): void;
-    getStatus(): string;
-    getEmbedUrl(): string | null;
-    getAccessToken(): string | null;
+    getStatus(): Status;
+    /** Lanza un Error si el SDK no está inicializado. */
+    getEmbedUrl(): string;
+    /** Lanza un Error si el SDK no está inicializado. */
+    getAccessToken(): string;
+  }
+
+  interface Utils {
+    detectEnvironment(): Environment;
+    validateApiKey(apiKey: unknown): boolean;
+    getPlatformInfo(): PlatformInfo;
   }
 
   interface SintesisPasarelaStatic {
     create(config: Config): SintesisPasarelaCore;
+    /** Alias de create() */
     init(config: Config): SintesisPasarelaCore;
-    new (config: Config): SintesisPasarelaCore;
+    /** Alias de create() */
+    "new"(config: Config): SintesisPasarelaCore;
     autoInit(): void;
-    version: string;
+    readonly version: string;
+    readonly environment: Environment;
+    utils: Utils;
   }
 }
 
 declare const SintesisPasarela: SintesisPasarela.SintesisPasarelaStatic;
 
-declare module "sintesis-pasarela-universal" {
-  export = SintesisPasarela;
-}
-
-// Global declaration for browser usage
 declare global {
   interface Window {
     SintesisPasarela: SintesisPasarela.SintesisPasarelaStatic;
@@ -104,3 +158,4 @@ declare global {
 }
 
 export = SintesisPasarela;
+export as namespace SintesisPasarela;

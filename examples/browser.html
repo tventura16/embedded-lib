@@ -83,8 +83,8 @@
         });
       }
 
-      // Ejemplo de procesamiento de pago (API only)
-      async function processPaymentExample() {
+      // Ejemplo modo API-only: obtener la URL para una integración personalizada
+      async function apiOnlyExample() {
         const pasarela = SintesisPasarela.create({
           apiKey: "test-api-key",
           mode: "api-only",
@@ -92,25 +92,10 @@
         });
 
         try {
-          await pasarela.init();
-
-          const result = await pasarela.processPayment({
-            amount: 150.0,
-            currency: "BOB",
-            description: "Pago de prueba desde browser",
-            reference: "REF-" + Date.now(),
-            customer: {
-              name: "Juan Pérez",
-              email: "juan@ejemplo.com",
-              phone: "+591 7000000",
-            },
-          });
-
-          console.log("Pago procesado:", result);
-          alert("Pago procesado exitosamente");
+          const result = await pasarela.render();
+          console.log("URL de la pasarela:", result.embedUrl);
         } catch (error) {
-          console.error("Error en pago:", error);
-          alert("Error en pago: " + error.message);
+          console.error("Error obteniendo la pasarela:", error);
         }
       }
 

@@ -6,7 +6,7 @@ const SintesisPasarela = require("../embedded-intragation.js");
 
 async function ejemploNodejs() {
   console.log("🚀 Iniciando ejemplo Node.js");
-  console.log("Versión:", SintesisPasarela.version || "2.0.0");
+  console.log("Versión:", SintesisPasarela.version);
 
   try {
     // Crear instancia de la pasarela
@@ -44,22 +44,14 @@ async function ejemploNodejs() {
     );
     console.log("📊 Estado:", pasarela.getStatus());
 
-    // Ejemplo de procesamiento de pago
-    console.log("\n💳 Procesando pago de ejemplo...");
-
-    const paymentResult = await pasarela.processPayment({
-      amount: 250.5,
-      currency: "BOB",
-      description: "Pago desde Node.js - Producto ejemplo",
-      reference: "NODE-REF-" + Date.now(),
-      customer: {
-        name: "María García",
-        email: "maria@ejemplo.com",
-        phone: "+591 70000000",
-      },
+    // En Node.js el modo API-only devuelve los datos para que tu backend
+    // entregue la URL embebida al frontend (iframe / WebView)
+    console.log("\n🔗 Obteniendo datos de la pasarela...");
+    const apiData = await pasarela.render();
+    console.log("✅ Datos para el frontend:", {
+      type: apiData.type,
+      embedUrl: apiData.embedUrl,
     });
-
-    console.log("✅ Pago procesado exitosamente:", paymentResult);
 
     // Limpiar recursos
     pasarela.destroy();

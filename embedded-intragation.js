@@ -1,4 +1,4 @@
-// sintesis-pasarela-universal.js v2.0.1
+// sintesis-pasarela-universal.js v2.0.4
 // SDK Universal Sintesis Pasarela - Compatible con Web, Mobile y Desktop
 // (c) 2025 Sintesis - MIT License
 
@@ -67,7 +67,7 @@
   function (environment) {
     "use strict";
 
-    const VERSION = "2.0.1";
+    const VERSION = "2.0.4";
     const BASE_URL =
       "https://qa.sintesis.com.bo/pasarelapagos-msapi/embedded/api/v1";
 
@@ -124,20 +124,20 @@
 
       async request(endpoint, options = {}) {
         const url = this.config.baseUrl + endpoint;
+        // `headers` va después del spread para que no lo sobrescriba options.headers
+        const { headers: extraHeaders, body, ...rest } = options;
         const requestOptions = {
+          ...rest,
           method: options.method || "GET",
           headers: {
             "Content-Type": "application/json",
-            ...options.headers,
+            ...extraHeaders,
           },
-          ...options,
         };
 
-        if (options.body) {
+        if (body !== undefined && body !== null) {
           requestOptions.body =
-            typeof options.body === "string"
-              ? options.body
-              : JSON.stringify(options.body);
+            typeof body === "string" ? body : JSON.stringify(body);
         }
 
         this.logger.log(`🌐 HTTP ${requestOptions.method} ${endpoint}`);
@@ -258,68 +258,76 @@
         });
 
         if (this.config.autoInit) {
-          this.init().catch((error) => {
-            this._handleError("Auto-inicialización falló", error);
-          });
+          // init() ya notifica onError; aquí solo evitamos un rechazo no manejado
+          this.init().catch(() => {});
         }
       }
 
-      async init() {
-        if (this.isLoading) {
-          this.logger.log("Inicialización ya en progreso");
-          return;
-        }
+      _buildInitResult() {
+        return {
+          success: true,
+          accessToken: this.accessToken,
+          embedUrl: this.embedUrl,
+          environment: this.environment,
+          timestamp: new Date().toISOString(),
+        };
+      }
 
+      init() {
         if (this.isInitialized && this.accessToken) {
           this.logger.log("SDK ya inicializado");
-          return;
+          return Promise.resolve(this._buildInitResult());
         }
 
+        // Si hay una inicialización en curso, todos los llamadores esperan la misma
+        if (this._initPromise) {
+          this.logger.log("Inicialización ya en progreso, esperando...");
+          return this._initPromise;
+        }
+
+        this._initPromise = this._runInit().finally(() => {
+          this._initPromise = null;
+        });
+        return this._initPromise;
+      }
+
+      async _runInit() {
         this.isLoading = true;
+        this.retryCount = 0;
+        this.logger.log("Iniciando inicialización...");
 
-        try {
-          this.logger.log("Iniciando inicialización...");
+        while (true) {
+          try {
+            // 1. Autenticación
+            await this._authenticate();
 
-          // 1. Autenticación
-          await this._authenticate();
+            // 2. Generar enlace embebido
+            await this._generateEmbedLink();
 
-          // 2. Generar enlace embebido
-          await this._generateEmbedLink();
+            this.isInitialized = true;
+            this.isLoading = false;
+            this.retryCount = 0;
 
-          this.isInitialized = true;
-          this.isLoading = false;
-          this.retryCount = 0;
+            this.logger.log("✅ Pasarela inicializada correctamente");
 
-          this.logger.log("✅ Pasarela inicializada correctamente");
+            const result = this._buildInitResult();
+            this._triggerCallback("onSuccess", result);
+            return result;
+          } catch (error) {
+            // Reintento automático (isLoading sigue en true durante la espera)
+            if (this.retryCount < this.maxRetries) {
+              this.retryCount++;
+              this.logger.log(
+                `Reintentando... (${this.retryCount}/${this.maxRetries})`
+              );
+              await this._delay(1000 * this.retryCount);
+              continue;
+            }
 
-          this._triggerCallback("onSuccess", {
-            accessToken: this.accessToken,
-            embedUrl: this.embedUrl,
-            environment: this.environment,
-            timestamp: new Date().toISOString(),
-          });
-
-          return {
-            success: true,
-            accessToken: this.accessToken,
-            embedUrl: this.embedUrl,
-            environment: this.environment,
-          };
-        } catch (error) {
-          this.isLoading = false;
-
-          // Reintento automático
-          if (this.retryCount < this.maxRetries) {
-            this.retryCount++;
-            this.logger.log(
-              `Reintentando... (${this.retryCount}/${this.maxRetries})`
-            );
-            await this._delay(1000 * this.retryCount);
-            return this.init();
+            this.isLoading = false;
+            this._handleError("Error en inicialización", error);
+            throw error;
           }
-
-          this._handleError("Error en inicialización", error);
-          throw error;
         }
       }
 
@@ -456,9 +464,17 @@
 
         let containerElement;
         if (typeof container === "string") {
+          // Acepta un ID ("mi-div") o un selector CSS ("#mi-div", ".clase")
           containerElement = document.getElementById(container);
           if (!containerElement) {
-            throw new Error(`Contenedor con ID '${container}' no encontrado`);
+            try {
+              containerElement = document.querySelector(container);
+            } catch (e) {
+              containerElement = null; // selector inválido
+            }
+          }
+          if (!containerElement) {
+            throw new Error(`Contenedor '${container}' no encontrado`);
           }
         } else if (container instanceof HTMLElement) {
           containerElement = container;

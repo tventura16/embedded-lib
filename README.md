@@ -107,24 +107,18 @@ const pasarela = SintesisPasarela.create({
 ```javascript
 import SintesisPasarela from 'sintesis-pasarela-universal';
 
+import { WebView } from 'react-native-webview';
+
 const pasarela = SintesisPasarela.create({
   apiKey: 'tu-api-key-aqui',
-  mode: 'api-only'
+  mode: 'webview'
 });
 
-const processPayment = async () => {
-  try {
-    await pasarela.init();
-    const result = await pasarela.processPayment({
-      amount: 100.00,
-      currency: 'BOB',
-      description: 'Pago de prueba'
-    });
-    console.log('Pago procesado:', result);
-  } catch (error) {
-    console.error('Error:', error);
-  }
-};
+// render() inicializa si hace falta y devuelve { type: 'webview', url, ... }
+const { url } = await pasarela.render();
+
+// Mostrar la pasarela dentro de la app
+<WebView source={{ uri: url }} />
 ```
 
 ## ⚙️ Configuración
@@ -211,10 +205,16 @@ Crea una nueva instancia de la pasarela.
 Inicializa la pasarela y obtiene el token de acceso.
 
 #### `pasarela.render(container, options)`
-Renderiza la pasarela en el contenedor especificado.
+Renderiza la pasarela según el modo. Si el SDK no está inicializado, lo inicializa primero.
 
-#### `pasarela.processPayment(paymentData)`
-Procesa un pago (modo API-only).
+- `container`: un elemento HTML, un ID (`'mi-div'`) o un selector CSS (`'#mi-div'`). Solo se usa en modo `iframe`.
+- Devuelve según el modo:
+  - `iframe` → `{ type: 'iframe', element, url }`
+  - `webview` → `{ type: 'webview', url, config, environment }`
+  - `api-only` → `{ type: 'api', accessToken, embedUrl, config, environment, timestamp }`
+
+#### `pasarela.refresh()`
+Descarta el token y el enlace actuales y vuelve a inicializar.
 
 #### `pasarela.destroy()`
 Destruye la instancia y limpia recursos.
@@ -227,9 +227,9 @@ Obtiene la información actual del cliente configurada.
 
 ### Métodos de utilidad
 
-- `pasarela.getStatus()`: Obtiene el estado actual
-- `pasarela.getEmbedUrl()`: Obtiene la URL embebida
-- `pasarela.getAccessToken()`: Obtiene el token de acceso
+- `pasarela.getStatus()`: Obtiene un objeto con el estado actual (`isInitialized`, `isLoading`, `mode`, `version`, ...)
+- `pasarela.getEmbedUrl()`: Obtiene la URL embebida (lanza un error si no está inicializado)
+- `pasarela.getAccessToken()`: Obtiene el token de acceso (lanza un error si no está inicializado)
 
 ## 🛠️ Desarrollo
 
@@ -270,6 +270,15 @@ Este proyecto está bajo la Licencia MIT - ver el archivo [LICENSE](LICENSE) par
 - **Issues**: [GitHub Issues](https://github.com/sintesis/embedded-lib/issues)
 
 ## 📋 Changelog
+
+### Sin publicar
+- 🐛 `render()` llamado justo después de `create()` ya no crea el iframe con `src = null`: las llamadas concurrentes a `init()` esperan la misma inicialización
+- 🐛 Se envía el header `Content-Type: application/json` (antes se perdía al combinar headers)
+- 🐛 `render()` acepta selectores CSS (`'#mi-div'`) además de IDs
+- 🐛 `onError` se dispara una sola vez cuando falla la auto-inicialización
+- 📝 Tipos TypeScript sincronizados con la implementación (`getStatus`, `render`, `ErrorData`, `refresh`, `utils`)
+- 📝 Eliminado `processPayment()` de la documentación y los ejemplos: nunca fue implementado
+- 🔧 La versión del código se sincroniza automáticamente con `npm version`
 
 ### v2.0.0
 - ✅ Soporte universal para múltiples entornos

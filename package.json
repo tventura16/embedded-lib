@@ -17,7 +17,8 @@
     "build": "echo \"Build step - no build needed for UMD library\"",
     "lint": "echo \"Add linting script here\"",
     "prepare": "echo \"Prepare for npm publish\"",
-    "version": "echo \"Version bumped to $npm_package_version\""
+    "version": "node scripts/sync-version.js && git add embedded-intragation.js index.d.ts",
+    "sync-version": "node scripts/sync-version.js"
   },
   "keywords": [
     "pasarela",

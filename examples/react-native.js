@@ -10,8 +10,10 @@ import {
   StyleSheet,
   ScrollView,
   ActivityIndicator,
-  TextInput,
+  Linking,
 } from "react-native";
+// Opcional, para mostrar la pasarela dentro de la app:
+// import { WebView } from "react-native-webview";
 
 // Importar la librería
 import SintesisPasarela from "sintesis-pasarela-universal";
@@ -21,7 +23,7 @@ const PasarelaExample = () => {
   const [isLoading, setIsLoading] = useState(false);
   const [isInitialized, setIsInitialized] = useState(false);
   const [status, setStatus] = useState("No inicializado");
-  const [amount, setAmount] = useState("100.00");
+  const [paymentUrl, setPaymentUrl] = useState(null);
 
   useEffect(() => {
     initializePasarela();
@@ -41,7 +43,7 @@ const PasarelaExample = () => {
 
       const nuevaPasarela = SintesisPasarela.create({
         apiKey: "react-native-api-key",
-        mode: "api-only", // En React Native solo API
+        mode: "webview", // render() devuelve la URL para un WebView
         debug: true,
         timeout: 30000,
         onSuccess: (data) => {
@@ -89,7 +91,7 @@ const PasarelaExample = () => {
     await initializePasarela();
   };
 
-  const processPayment = async () => {
+  const openPasarela = async () => {
     if (!pasarela || !isInitialized) {
       Alert.alert("Error", "Pasarela no inicializada");
       return;
@@ -97,36 +99,20 @@ const PasarelaExample = () => {
 
     try {
       setIsLoading(true);
-      setStatus("Procesando pago...");
+      setStatus("Abriendo pasarela...");
 
-      const paymentData = {
-        amount: parseFloat(amount) || 100.0,
-        currency: "BOB",
-        description: "Pago desde React Native",
-        reference: "RN-" + Date.now(),
-        customer: {
-          name: "Usuario React Native",
-          email: "usuario@reactnative.com",
-          phone: "+591 70000000",
-        },
-      };
+      // En modo webview, render() devuelve { type: "webview", url, ... }
+      const result = await pasarela.render();
+      setPaymentUrl(result.url);
 
-      console.log("💳 Procesando pago:", paymentData);
-
-      const result = await pasarela.processPayment(paymentData);
-
-      console.log("✅ Pago procesado:", result);
-      setStatus("Pago procesado exitosamente");
-
-      Alert.alert(
-        "Pago Exitoso",
-        `Monto: ${paymentData.amount} ${paymentData.currency}\\nReferencia: ${paymentData.reference}`,
-        [{ text: "OK" }]
-      );
+      // Opción 1: mostrarla en un WebView -> <WebView source={{ uri: paymentUrl }} />
+      // Opción 2: abrirla en el navegador del sistema
+      await Linking.openURL(result.url);
+      setStatus("Pasarela abierta");
     } catch (error) {
-      console.error("❌ Error en pago:", error);
-      setStatus("Error en pago: " + error.message);
-      Alert.alert("Error de Pago", error.message);
+      console.error("❌ Error abriendo pasarela:", error);
+      setStatus("Error: " + error.message);
+      Alert.alert("Error", error.message);
     } finally {
       setIsLoading(false);
     }
@@ -153,7 +139,7 @@ const PasarelaExample = () => {
 
         {isInitialized && (
           <View style={styles.info}>
-            <Text>Estado: {getStatusInfo().status}</Text>
+            <Text>Modo: {getStatusInfo().status.mode}</Text>
             <Text>Token: {getStatusInfo().hasToken ? "✅" : "❌"}</Text>
             <Text>
               URL Embebida: {getStatusInfo().hasEmbedUrl ? "✅" : "❌"}
@@ -192,23 +178,17 @@ const PasarelaExample = () => {
 
       {/* Pago */}
       <View style={styles.section}>
-        <Text style={styles.sectionTitle}>Procesar Pago</Text>
-
-        <TextInput
-          style={styles.input}
-          placeholder="Monto (BOB)"
-          value={amount}
-          onChangeText={setAmount}
-          keyboardType="numeric"
-        />
+        <Text style={styles.sectionTitle}>Pasarela de Pagos</Text>
 
         <TouchableOpacity
           style={[styles.button, styles.successButton]}
-          onPress={processPayment}
+          onPress={openPasarela}
           disabled={!isInitialized || isLoading}
         >
-          <Text style={styles.buttonText}>Procesar Pago</Text>
+          <Text style={styles.buttonText}>Abrir Pasarela</Text>
         </TouchableOpacity>
+
+        {paymentUrl && <Text numberOfLines={1}>URL: {paymentUrl}</Text>}
       </View>
 
       {/* Loading */}
@@ -341,7 +321,7 @@ export const useSintesisPasarela = (config) => {
 
       const nuevaPasarela = SintesisPasarela.create({
         ...config,
-        mode: "api-only",
+        mode: "webview",
       });
 
       await nuevaPasarela.init();
@@ -356,12 +336,14 @@ export const useSintesisPasarela = (config) => {
     }
   };
 
-  const processPayment = async (paymentData) => {
+  // Devuelve la URL de la pasarela para mostrarla en un WebView
+  const getPaymentUrl = async () => {
     if (!pasarela || !isInitialized) {
       throw new Error("Pasarela no inicializada");
     }
 
-    return await pasarela.processPayment(paymentData);
+    const result = await pasarela.render();
+    return result.url;
   };
 
   return {
@@ -369,7 +351,7 @@ export const useSintesisPasarela = (config) => {
     isInitialized,
     isLoading,
     error,
-    processPayment,
+    getPaymentUrl,
     reinit: initPasarela,
   };
 };
