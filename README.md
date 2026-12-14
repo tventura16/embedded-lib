@@ -189,7 +189,7 @@ console.log(customerInfo);
 | Entorno | Soporte | Notas |
 |---------|---------|-------|
 | **Browser** | ✅ | Soporte completo con auto-detección |
-| **Node.js** | ✅ | Requiere `node-fetch` como peer dependency |
+| **Node.js** | ✅ | Node 18+ usa `fetch` nativo; en versiones anteriores instala `node-fetch` |
 | **React Native** | ✅ | Usa fetch nativo |
 | **Deno** | ✅ | Soporte nativo |
 | **Web Workers** | ✅ | Detectado automáticamente |
@@ -236,8 +236,11 @@ Obtiene la información actual del cliente configurada.
 ### Requisitos de desarrollo
 
 ```bash
-# Instalar dependencias para Node.js (opcional)
+# Solo para Node.js < 18
 npm install node-fetch
+
+# Tests (requieren Node 18+)
+npm test
 ```
 
 ### Testing
@@ -279,6 +282,15 @@ Este proyecto está bajo la Licencia MIT - ver el archivo [LICENSE](LICENSE) par
 - 📝 Tipos TypeScript sincronizados con la implementación (`getStatus`, `render`, `ErrorData`, `refresh`, `utils`)
 - 📝 Eliminado `processPayment()` de la documentación y los ejemplos: nunca fue implementado
 - 🔧 La versión del código se sincroniza automáticamente con `npm version`
+- 🐛 La renovación del token espera al menos 30 s y no queda activa si `init()` falla
+- 🔒 `debug` ya no registra tokens, URL embebida ni datos del cliente
+- 🐛 Un valor `undefined` en la configuración ya no pisa los defaults
+- 🐛 `destroy()` cancela la inicialización en curso
+- 🐛 Los `render()` simultáneos sobre un contenedor se ejecutan en serie
+- 🐛 Se usa el `fetch` nativo y se aplica el timeout en todos los entornos
+- 🐛 Solo se reintentan fallos de red, timeouts, 408, 429 y 5xx, con backoff exponencial y jitter
+- 🐛 `setCustomerInfo()` espera la inicialización en curso y actualiza el iframe renderizado
+- 🧪 Tests con `node:test` (`npm test`)
 
 ### v2.0.0
 - ✅ Soporte universal para múltiples entornos

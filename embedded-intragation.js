@@ -71,6 +71,14 @@
     const BASE_URL =
       "https://qa.sintesis.com.bo/pasarelapagos-msapi/embedded/api/v1";
 
+    const DEFAULT_EXPIRES_IN = 1800; // segundos
+    const REFRESH_MARGIN = 60; // segundos antes de que expire el token
+    const MIN_REFRESH = 30; // segundos; evita renovar en bucle
+    const MAX_TIMER_MS = 2147483647; // límite de setTimeout
+
+    // Cola de renders por contenedor, compartida entre instancias
+    const renderQueues = new WeakMap();
+
     // Sistema de logging universal
     class UniversalLogger {
       constructor(debug = false, prefix = "SintesisPasarela") {
@@ -143,78 +151,105 @@
         this.logger.log(`🌐 HTTP ${requestOptions.method} ${endpoint}`);
 
         try {
-          // Diferentes implementaciones según el entorno
-          let response;
-
-          if (environment === "node") {
-            // Node.js environment
-            response = await this._nodeFetch(url, requestOptions);
-          } else if (environment === "react-native") {
-            // React Native environment
-            response = await this._reactNativeFetch(url, requestOptions);
-          } else {
-            // Browser/Web environment (incluye WebView)
-            response = await this._browserFetch(url, requestOptions);
-          }
-
-          const data = await this._parseResponse(response);
-          this.logger.log(`✅ Response de ${endpoint}:`, data);
+          const data = await this._send(url, requestOptions);
+          // Nunca registrar el body: contiene tokens y datos del cliente
+          this.logger.log(`✅ Response de ${endpoint}`);
           return data;
         } catch (error) {
-          this.logger.error(`❌ Error en request ${endpoint}:`, error);
-          throw new Error(`Error de red (${environment}): ${error.message}`);
+          this.logger.error(`❌ Error en request ${endpoint}: ${error.message}`);
+          const wrapped = new Error(
+            `Error de red (${environment}): ${error.message}`
+          );
+          wrapped.status = error.status;
+          wrapped.retryable = error.retryable === true;
+          throw wrapped;
         }
       }
 
-      async _browserFetch(url, options) {
-        // Timeout para browser
+      // Mismo camino en todos los entornos; el timeout cubre también el body
+      async _send(url, options) {
+        const fetchImpl = await this._resolveFetch();
         const controller =
           typeof AbortController !== "undefined" ? new AbortController() : null;
-        const timeoutId = controller
-          ? setTimeout(() => controller.abort(), this.config.timeout)
-          : null;
 
         if (controller) {
           options.signal = controller.signal;
         }
 
-        try {
-          const response = await fetch(url, options);
-
-          if (timeoutId) clearTimeout(timeoutId);
-
-          if (!response.ok) {
-            throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+        const exchange = async () => {
+          let response;
+          try {
+            response = await fetchImpl(url, options);
+          } catch (error) {
+            error.retryable = true;
+            throw error;
           }
 
-          return response;
-        } catch (error) {
-          if (timeoutId) clearTimeout(timeoutId);
-          throw error;
-        }
-      }
+          if (!response.ok) {
+            const error = new Error(
+              `HTTP ${response.status}: ${response.statusText}`
+            );
+            error.status = response.status;
+            error.retryable =
+              response.status >= 500 ||
+              response.status === 408 ||
+              response.status === 429;
+            throw error;
+          }
 
-      async _nodeFetch(url, options) {
-        // Para Node.js, usar dynamic import de node-fetch
+          return this._parseResponse(response);
+        };
+
+        if (typeof setTimeout === "undefined") return exchange();
+
+        let timeoutId;
+        const timeout = new Promise((resolve, reject) => {
+          timeoutId = setTimeout(() => {
+            const error = new Error(`Timeout de ${this.config.timeout} ms`);
+            error.retryable = true;
+            reject(error);
+            if (controller) controller.abort();
+          }, this.config.timeout);
+        });
+
         try {
-          const fetch = (await import("node-fetch")).default;
-          return await fetch(url, options);
-        } catch (error) {
-          throw new Error("node-fetch no disponible en entorno Node.js");
+          return await Promise.race([exchange(), timeout]);
+        } finally {
+          clearTimeout(timeoutId);
         }
       }
 
-      async _reactNativeFetch(url, options) {
-        // React Native usa fetch nativo
-        return await fetch(url, options);
+      async _resolveFetch() {
+        if (typeof fetch === "function") {
+          return (url, options) => fetch(url, options);
+        }
+
+        // Node < 18 no trae fetch nativo
+        if (environment === "node") {
+          try {
+            return (await import("node-fetch")).default;
+          } catch (error) {
+            throw new Error("fetch no disponible: use Node 18+ o instale node-fetch");
+          }
+        }
+
+        throw new Error("fetch no disponible en este entorno");
       }
 
       async _parseResponse(response) {
-        const text = await response.text();
+        let text;
+        try {
+          text = await response.text();
+        } catch (error) {
+          error.retryable = true;
+          throw error;
+        }
+
         try {
           return JSON.parse(text);
         } catch (e) {
-          throw new Error(`Respuesta JSON inválida: ${text.substring(0, 100)}`);
+          // Sin el body en el mensaje: termina en logs y puede ser sensible
+          throw new Error(`Respuesta JSON inválida (HTTP ${response.status})`);
         }
       }
     }
@@ -229,7 +264,9 @@
         this.environment = environment;
         this.logger = new UniversalLogger(config.debug);
 
+        // El spread va primero: un `undefined` explícito no debe pisar defaults
         this.config = {
+          ...config,
           apiKey: config.apiKey,
           baseUrl: config.baseUrl || BASE_URL,
           autoInit: config.autoInit !== false && environment === "web",
@@ -240,7 +277,6 @@
           onError: config.onError || null,
           onLoad: config.onLoad || null,
           onTokenExpired: config.onTokenExpired || null,
-          ...config,
         };
 
         this.httpClient = new UniversalHttpClient(this.config);
@@ -250,6 +286,9 @@
         this.isLoading = false;
         this.retryCount = 0;
         this.maxRetries = 3;
+        this._generation = 0; // destroy() la incrementa y cancela lo pendiente
+        this._customerUpdate = Promise.resolve();
+        this._iframes = [];
 
         this.logger.log("SDK inicializado", {
           environment: this.environment,
@@ -285,28 +324,37 @@
           return this._initPromise;
         }
 
-        this._initPromise = this._runInit().finally(() => {
-          this._initPromise = null;
+        const promise = this._runInit(this._generation).finally(() => {
+          if (this._initPromise === promise) this._initPromise = null;
         });
-        return this._initPromise;
+        this._initPromise = promise;
+        return promise;
       }
 
-      async _runInit() {
+      _assertAlive(generation) {
+        if (generation !== this._generation) {
+          throw new Error("SintesisPasarela: instancia destruida");
+        }
+      }
+
+      async _runInit(generation) {
         this.isLoading = true;
         this.retryCount = 0;
+        this._clearRefreshTimer();
         this.logger.log("Iniciando inicialización...");
 
         while (true) {
           try {
             // 1. Autenticación
-            await this._authenticate();
+            await this._authenticate(generation);
 
             // 2. Generar enlace embebido
-            await this._generateEmbedLink();
+            await this._generateEmbedLink(generation);
 
             this.isInitialized = true;
             this.isLoading = false;
             this.retryCount = 0;
+            this._scheduleTokenRefresh(this._expiresIn);
 
             this.logger.log("✅ Pasarela inicializada correctamente");
 
@@ -314,13 +362,19 @@
             this._triggerCallback("onSuccess", result);
             return result;
           } catch (error) {
-            // Reintento automático (isLoading sigue en true durante la espera)
-            if (this.retryCount < this.maxRetries) {
+            this._assertAlive(generation);
+
+            // Solo fallos transitorios (red, timeout, 408, 429, 5xx)
+            if (error.retryable && this.retryCount < this.maxRetries) {
               this.retryCount++;
               this.logger.log(
                 `Reintentando... (${this.retryCount}/${this.maxRetries})`
               );
-              await this._delay(1000 * this.retryCount);
+              // Backoff exponencial con jitter
+              await this._delay(
+                1000 * Math.pow(2, this.retryCount - 1) + Math.random() * 500
+              );
+              this._assertAlive(generation);
               continue;
             }
 
@@ -331,7 +385,7 @@
         }
       }
 
-      async _authenticate() {
+      async _authenticate(generation = this._generation) {
         this.logger.log("🔐 Autenticando...");
 
         const response = await this.httpClient.request("/auth/authenticate", {
@@ -339,14 +393,12 @@
           headers: { "X-API-KEY": this.config.apiKey },
         });
 
+        this._assertAlive(generation);
+
         if (response.success && response.data.accessToken) {
           this.accessToken = response.data.accessToken;
+          this._expiresIn = response.data.expiresIn;
           this.logger.log("✅ Autenticación exitosa");
-
-          // Programar renovación del token solo en entornos con setTimeout
-          if (typeof setTimeout !== "undefined") {
-            this._scheduleTokenRefresh(response.data.expiresIn || 1800);
-          }
         } else {
           throw new Error(
             `Error de autenticación: ${
@@ -356,7 +408,7 @@
         }
       }
 
-      async _generateEmbedLink() {
+      async _generateEmbedLink(generation = this._generation) {
         this.logger.log("🔗 Generando enlace embebido...");
 
         if (!this.accessToken) {
@@ -383,13 +435,18 @@
           }
         }
 
-        this.logger.log("📝 Datos para generate-link:", requestBody);
+        this.logger.log(
+          "📝 Campos para generate-link:",
+          Object.keys(requestBody).join(", ") || "ninguno"
+        );
 
         const response = await this.httpClient.request("/embed/generate-link", {
           method: "POST",
           headers: { Authorization: `Bearer ${this.accessToken}` },
           body: Object.keys(requestBody).length > 0 ? requestBody : undefined,
         });
+
+        this._assertAlive(generation);
 
         if (response.success && response.data.embedUrl) {
           this.embedUrl = response.data.embedUrl;
@@ -482,6 +539,26 @@
           throw new Error("Container debe ser un ID string o elemento HTML");
         }
 
+        const generation = this._generation;
+        const previous =
+          renderQueues.get(containerElement) || Promise.resolve();
+        const current = previous.then(() =>
+          this._mountIframe(containerElement, config, generation)
+        );
+        renderQueues.set(
+          containerElement,
+          current.catch(() => {})
+        );
+        return current;
+      }
+
+      async _mountIframe(containerElement, config, generation) {
+        this._assertAlive(generation);
+        // Un refresh() pudo ejecutarse mientras el render esperaba su turno
+        if (!this.isInitialized) {
+          await this.init();
+        }
+
         // Mostrar estado de carga
         containerElement.innerHTML = this._createLoadingHTML(config);
 
@@ -526,6 +603,10 @@
             });
           });
 
+          this._assertAlive(generation);
+          this._iframes = this._iframes.filter((f) => f.isConnected !== false);
+          this._iframes.push(iframe);
+
           this.logger.log("✅ Iframe cargado exitosamente");
           this._triggerCallback("onLoad", { type: "iframe", element: iframe });
 
@@ -535,6 +616,7 @@
             url: this.embedUrl,
           };
         } catch (error) {
+          if (generation !== this._generation) throw error;
           containerElement.innerHTML = this._createErrorHTML(error, config);
           this._handleError("Error renderizando iframe", error);
           throw error;
@@ -645,6 +727,9 @@
       }
 
       async refresh() {
+        // Un init en curso ya está obteniendo token y enlace nuevos
+        if (this._initPromise) return this._initPromise;
+
         this.logger.log("🔄 Refrescando pasarela...");
         this.isInitialized = false;
         this.accessToken = null;
@@ -655,17 +740,23 @@
 
       destroy() {
         this.logger.log("🧹 Destruyendo instancia...");
+        this._generation++;
+        this._initPromise = null;
+        this._iframes = [];
         this.isInitialized = false;
         this.accessToken = null;
         this.embedUrl = null;
         this.isLoading = false;
+        this._clearRefreshTimer();
 
+        this.logger.log("✅ Instancia destruida");
+      }
+
+      _clearRefreshTimer() {
         if (this._refreshTimeout && typeof clearTimeout !== "undefined") {
           clearTimeout(this._refreshTimeout);
           this._refreshTimeout = null;
         }
-
-        this.logger.log("✅ Instancia destruida");
       }
 
       getStatus() {
@@ -683,10 +774,7 @@
       }
 
       setCustomerInfo(customerInfo = {}) {
-        this.logger.log(
-          "👤 Configurando información del cliente:",
-          customerInfo
-        );
+        this.logger.log("👤 Configurando información del cliente");
 
         this.config.customerInfo = {
           email: customerInfo.email || null,
@@ -695,15 +783,26 @@
           identityNumber: customerInfo.identityNumber || null,
         };
 
-        // Si ya está inicializado, regenerar el enlace con la nueva información
-        if (this.isInitialized && this.accessToken) {
-          this.logger.log(
-            "🔄 Regenerando enlace con nueva información del cliente..."
-          );
-          return this._generateEmbedLink();
+        // Sin init hecho ni en curso: los datos se usan en el próximo init()
+        if (!this._initPromise && !(this.isInitialized && this.accessToken)) {
+          return Promise.resolve();
         }
 
-        return Promise.resolve();
+        const generation = this._generation;
+        const update = async () => {
+          if (this._initPromise) await this._initPromise;
+          this._assertAlive(generation);
+          this.logger.log("🔄 Regenerando enlace con los datos del cliente...");
+          await this._generateEmbedLink(generation);
+          this._iframes.forEach((iframe) => {
+            if (iframe.isConnected !== false) iframe.src = this.embedUrl;
+          });
+        };
+
+        // En serie: una respuesta antigua no debe pisar a la más reciente
+        const result = this._customerUpdate.then(update);
+        this._customerUpdate = result.catch(() => {});
+        return result;
       }
 
       getCustomerInfo() {
@@ -713,14 +812,18 @@
       _scheduleTokenRefresh(expiresIn) {
         if (typeof setTimeout === "undefined") return;
 
-        const refreshTime = (expiresIn - 60) * 1000;
+        const seconds =
+          Number(expiresIn) > 0 ? Number(expiresIn) : DEFAULT_EXPIRES_IN;
+        const refreshTime = Math.min(
+          Math.max(seconds - REFRESH_MARGIN, MIN_REFRESH) * 1000,
+          MAX_TIMER_MS
+        );
 
-        if (this._refreshTimeout) {
-          clearTimeout(this._refreshTimeout);
-        }
+        this._clearRefreshTimer();
 
         this._refreshTimeout = setTimeout(async () => {
           this.logger.log("🔄 Refrescando token expirado...");
+          const generation = this._generation;
           try {
             await this.refresh();
             this._triggerCallback("onTokenExpired", {
@@ -728,6 +831,7 @@
               newToken: this.accessToken,
             });
           } catch (error) {
+            if (generation !== this._generation) return;
             this._handleError("Error refrescando token", error);
           }
         }, refreshTime);

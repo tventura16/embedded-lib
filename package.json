@@ -13,7 +13,7 @@
     "README.md"
   ],
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "test": "node --test",
     "build": "echo \"Build step - no build needed for UMD library\"",
     "lint": "echo \"Add linting script here\"",
     "prepare": "echo \"Prepare for npm publish\"",
