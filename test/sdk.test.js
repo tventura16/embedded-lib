@@ -125,7 +125,7 @@ function load(handler, { env = "web" } = {}) {
   const create = (config) =>
     sdk.create({ apiKey: "key", autoInit: false, ...config });
 
-  return { create, calls, logs, timers, clock, container };
+  return { sdk, ctx, create, calls, logs, timers, clock, container };
 }
 
 async function initialized(t, config) {
@@ -296,4 +296,102 @@ test("setCustomerInfo() actualiza el iframe ya renderizado", async () => {
   await render;
   await pasarela.setCustomerInfo({ email: "eva@test.bo" });
   assert.strictEqual(t.container.kids[0].src, "https://pay.test/e?n=2");
+});
+
+const RENEWAL = 1740000; // token de 1800 s menos 60 s de margen
+
+/** Servidor que responde `status` en la autenticación mientras esté definido. */
+function flakyServer() {
+  const server = happyServer();
+  const state = { status: 0 };
+  state.handler = (url) =>
+    state.status ? reply(state.status, {}) : server(url);
+  return state;
+}
+
+async function renewable(config) {
+  const server = flakyServer();
+  const t = load(server.handler);
+  const errors = [];
+  const renewed = [];
+  let successes = 0;
+  const pasarela = await initialized(t, {
+    onSuccess: () => successes++,
+    onError: (e) => errors.push(e.context),
+    onTokenExpired: (e) => renewed.push(e),
+    ...config,
+  });
+  return { t, server, pasarela, errors, renewed, successes: () => successes };
+}
+
+test("onSuccess no se repite al renovar ni al llamar a refresh()", async () => {
+  const r = await renewable();
+  await r.t.clock.tick(RENEWAL);
+  await r.pasarela.refresh();
+  assert.strictEqual(r.renewed.length, 1);
+  assert.strictEqual(r.successes(), 1);
+
+  // destroy() cierra el ciclo: el siguiente init() vuelve a notificar
+  r.pasarela.destroy();
+  await r.pasarela.init();
+  assert.strictEqual(r.successes(), 2);
+});
+
+test("una renovación rechazada notifica onError una sola vez", async () => {
+  const r = await renewable();
+  r.server.status = 401;
+  await r.t.clock.tick(RENEWAL);
+  assert.strictEqual(r.errors.join(), "Error refrescando token");
+  assert.strictEqual(r.t.timers.size, 0);
+});
+
+test("una renovación con fallo transitorio se recupera sola", async () => {
+  const r = await renewable();
+  r.server.status = 503;
+  await r.t.clock.tick(RENEWAL + 10000);
+  assert.strictEqual(r.errors.length, 1);
+  assert.strictEqual(r.pasarela.isInitialized, false);
+
+  r.server.status = 0;
+  await r.t.clock.tick(30000);
+  assert.strictEqual(r.pasarela.isInitialized, true);
+  assert.strictEqual(r.renewed.length, 1);
+  assert.strictEqual(r.successes(), 1);
+});
+
+test("los reintentos de renovación tienen un límite", async () => {
+  const r = await renewable();
+  r.server.status = 503;
+  await r.t.clock.tick(RENEWAL * 3);
+  assert.strictEqual(r.errors.length, 6); // la renovación y 5 reintentos
+  assert.strictEqual(r.t.timers.size, 0);
+});
+
+test("destroy() cancela un reintento de renovación pendiente", async () => {
+  const r = await renewable();
+  r.server.status = 503;
+  await r.t.clock.tick(RENEWAL + 10000);
+  r.pasarela.destroy();
+  assert.strictEqual(r.t.timers.size, 0);
+});
+
+test("autoInit captura los errores de render()", async () => {
+  const t = load(() => reply(401, {}));
+  const attributes = { "data-api-key": "key" };
+  t.ctx.document.querySelectorAll = () => [
+    {
+      getAttribute: (name) => attributes[name] || null,
+      hasAttribute: () => false,
+    },
+  ];
+  const unhandled = [];
+  const listener = (reason) => unhandled.push(reason);
+  process.on("unhandledRejection", listener);
+  try {
+    t.sdk.autoInit();
+    await t.clock.tick(1000);
+  } finally {
+    process.removeListener("unhandledRejection", listener);
+  }
+  assert.strictEqual(unhandled.length, 0);
 });

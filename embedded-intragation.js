@@ -1,4 +1,4 @@
-// sintesis-pasarela-universal.js v2.1.0
+// sintesis-pasarela-universal.js v2.1.1
 // SDK Universal Sintesis Pasarela - Compatible con Web, Mobile y Desktop
 // (c) 2025 Sintesis - MIT License
 
@@ -67,7 +67,7 @@
   function (environment) {
     "use strict";
 
-    const VERSION = "2.1.0";
+    const VERSION = "2.1.1";
     const BASE_URL =
       "https://qa.sintesis.com.bo/pasarelapagos-msapi/embedded/api/v1";
 
@@ -75,6 +75,7 @@
     const REFRESH_MARGIN = 60; // segundos antes de que expire el token
     const MIN_REFRESH = 30; // segundos; evita renovar en bucle
     const MAX_TIMER_MS = 2147483647; // límite de setTimeout
+    const MAX_RENEWAL_RETRIES = 5; // tras una renovación fallida por causa transitoria
 
     // Cola de renders por contenedor, compartida entre instancias
     const renderQueues = new WeakMap();
@@ -289,6 +290,8 @@
         this._generation = 0; // destroy() la incrementa y cancela lo pendiente
         this._customerUpdate = Promise.resolve();
         this._iframes = [];
+        this._successNotified = false;
+        this._renewalRetries = 0;
 
         this.logger.log("SDK inicializado", {
           environment: this.environment,
@@ -318,13 +321,17 @@
           return Promise.resolve(this._buildInitResult());
         }
 
+        return this._startInit("Error en inicialización");
+      }
+
+      _startInit(errorContext) {
         // Si hay una inicialización en curso, todos los llamadores esperan la misma
         if (this._initPromise) {
           this.logger.log("Inicialización ya en progreso, esperando...");
           return this._initPromise;
         }
 
-        const promise = this._runInit(this._generation).finally(() => {
+        const promise = this._runInit(this._generation, errorContext).finally(() => {
           if (this._initPromise === promise) this._initPromise = null;
         });
         this._initPromise = promise;
@@ -337,7 +344,7 @@
         }
       }
 
-      async _runInit(generation) {
+      async _runInit(generation, errorContext) {
         this.isLoading = true;
         this.retryCount = 0;
         this._clearRefreshTimer();
@@ -354,12 +361,17 @@
             this.isInitialized = true;
             this.isLoading = false;
             this.retryCount = 0;
+            this._renewalRetries = 0;
             this._scheduleTokenRefresh(this._expiresIn);
 
             this.logger.log("✅ Pasarela inicializada correctamente");
 
             const result = this._buildInitResult();
-            this._triggerCallback("onSuccess", result);
+            // Solo la primera vez: renovar el token no es un nuevo éxito
+            if (!this._successNotified) {
+              this._successNotified = true;
+              this._triggerCallback("onSuccess", result);
+            }
             return result;
           } catch (error) {
             this._assertAlive(generation);
@@ -379,7 +391,7 @@
             }
 
             this.isLoading = false;
-            this._handleError("Error en inicialización", error);
+            this._handleError(errorContext, error);
             throw error;
           }
         }
@@ -731,11 +743,15 @@
         if (this._initPromise) return this._initPromise;
 
         this.logger.log("🔄 Refrescando pasarela...");
+        this._resetSession();
+        return await this.init();
+      }
+
+      _resetSession() {
         this.isInitialized = false;
         this.accessToken = null;
         this.embedUrl = null;
         this.retryCount = 0;
-        return await this.init();
       }
 
       destroy() {
@@ -743,6 +759,8 @@
         this._generation++;
         this._initPromise = null;
         this._iframes = [];
+        this._successNotified = false;
+        this._renewalRetries = 0;
         this.isInitialized = false;
         this.accessToken = null;
         this.embedUrl = null;
@@ -821,20 +839,30 @@
 
         this._clearRefreshTimer();
 
-        this._refreshTimeout = setTimeout(async () => {
-          this.logger.log("🔄 Refrescando token expirado...");
-          const generation = this._generation;
-          try {
-            await this.refresh();
-            this._triggerCallback("onTokenExpired", {
-              refreshed: true,
-              newToken: this.accessToken,
-            });
-          } catch (error) {
-            if (generation !== this._generation) return;
-            this._handleError("Error refrescando token", error);
-          }
-        }, refreshTime);
+        this._refreshTimeout = setTimeout(() => this._renewToken(), refreshTime);
+      }
+
+      async _renewToken() {
+        this.logger.log("🔄 Renovando token...");
+        const generation = this._generation;
+        this._resetSession();
+
+        try {
+          // _runInit notifica el fallo a onError, una sola vez
+          await this._startInit("Error refrescando token");
+          this._triggerCallback("onTokenExpired", {
+            refreshed: true,
+            newToken: this.accessToken,
+          });
+        } catch (error) {
+          // Un rechazo (4xx) no mejora solo; init() o render() lo reintentan
+          if (generation !== this._generation || !error.retryable) return;
+          if (this._renewalRetries >= MAX_RENEWAL_RETRIES) return;
+
+          const delay = MIN_REFRESH * 1000 * Math.pow(2, this._renewalRetries);
+          this._renewalRetries++;
+          this._refreshTimeout = setTimeout(() => this._renewToken(), delay);
+        }
       }
 
       _triggerCallback(callbackName, data) {
@@ -948,7 +976,8 @@
               mode: config.mode,
             };
 
-            instance.render(container, renderOptions);
+            // Los fallos ya se registran y notifican dentro de init() y render()
+            instance.render(container, renderOptions).catch(() => {});
           } catch (error) {
             console.error("SintesisPasarela: Error auto-inicializando:", error);
           }

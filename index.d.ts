@@ -1,4 +1,4 @@
-// Type definitions for sintesis-pasarela-universal v2.1.0
+// Type definitions for sintesis-pasarela-universal v2.1.1
 // Project: https://github.com/sintesis/embedded-lib
 // Definitions by: Sintesis Team
 

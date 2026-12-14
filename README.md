@@ -143,7 +143,7 @@ const config = {
   },
   
   // Callbacks
-  onSuccess: function,           // Callback de éxito
+  onSuccess: function,           // Enlace generado (una vez); no confirma ningún pago
   onError: function,             // Callback de error
   onLoad: function,              // Callback de carga
   onTokenExpired: function       // Callback de token expirado
@@ -273,6 +273,12 @@ Este proyecto está bajo la Licencia MIT - ver el archivo [LICENSE](LICENSE) par
 - **Issues**: [GitHub Issues](https://github.com/sintesis/embedded-lib/issues)
 
 ## 📋 Changelog
+
+### v2.1.1
+- 🐛 `onSuccess` se dispara solo en la primera inicialización, no en cada renovación del token ni en `refresh()`
+- 🐛 Una renovación fallida dispara `onError` una sola vez (`Error refrescando token`)
+- 🐛 Si la renovación falla por red, timeout, 408, 429 o 5xx, se reintenta hasta 5 veces (30 s a 8 min)
+- 🐛 La auto-inicialización ya no deja promesas rechazadas sin capturar
 
 ### v2.1.0
 - 🐛 `render()` llamado justo después de `create()` ya no crea el iframe con `src = null`: las llamadas concurrentes a `init()` esperan la misma inicialización
