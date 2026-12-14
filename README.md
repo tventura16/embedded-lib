@@ -274,7 +274,7 @@ Este proyecto está bajo la Licencia MIT - ver el archivo [LICENSE](LICENSE) par
 
 ## 📋 Changelog
 
-### Sin publicar
+### v2.1.0
 - 🐛 `render()` llamado justo después de `create()` ya no crea el iframe con `src = null`: las llamadas concurrentes a `init()` esperan la misma inicialización
 - 🐛 Se envía el header `Content-Type: application/json` (antes se perdía al combinar headers)
 - 🐛 `render()` acepta selectores CSS (`'#mi-div'`) además de IDs
